@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>自选股股息助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app">
+    <header class="bar">
+      <div class="brand">
+        <span class="logo">息</span>
+        <div class="brand-text">
+          <h1>自选 · 股息 / 基金</h1>
+          <div class="sub" id="subInfo">—</div>
+        </div>
+      </div>
+      <div class="actions">
+        <select id="refreshSel" title="行情刷新频率">
+          <option value="10">10 秒</option>
+          <option value="30">30 秒</option>
+          <option value="60">60 秒</option>
+          <option value="0">暂停</option>
+        </select>
+        <button id="refreshBtn" class="btn" type="button">刷新</button>
+        <button id="openTabBtn" class="btn" type="button" title="在标签页中打开">全屏</button>
+        <button id="settingsBtn" class="btn gear" type="button" title="设置：同步 / 展示列 / 分组">⚙</button>
+      </div>
+    </header>
+
+    <div class="view-tabs" id="viewTabs" role="tablist">
+      <button class="vtab active" type="button" role="tab" data-view="stock">股票 · 股息</button>
+      <button class="vtab" type="button" role="tab" data-view="fund">基金</button>
+    </div>
+
+    <div class="groups" id="groupBar">
+      <div class="group-tabs" id="groupTabs"></div>
+      <button id="selectBtn" class="grp add" type="button" title="多选并批量加入分组">批量</button>
+      <button id="addGroupBtn" class="grp add" type="button" title="添加分组">＋ 分组</button>
+    </div>
+
+    <div class="batch hidden" id="batchBar">
+      <button id="batchAllBtn" class="btn mini" type="button">全选</button>
+      <span class="batch-count" id="batchCount">已选 0 只</span>
+      <select id="batchGroup" class="grp-sel" title="目标分组（加入，不改变原分组）"></select>
+      <button id="batchMoveBtn" class="btn mini add" type="button">加入分组</button>
+      <button id="batchCancelBtn" class="btn mini" type="button">取消</button>
+    </div>
+
+    <div class="search" id="searchWrap">
+      <input id="searchInput" type="text" autocomplete="off" spellcheck="false"
+             placeholder="输入代码 / 名称 / 拼音，回车添加；可粘贴多个代码">
+      <button id="addBtn" class="btn add" type="button">添加</button>
+      <ul id="suggest" class="suggest hidden"></ul>
+    </div>
+
+    <div id="notice" class="notice hidden"></div>
+
+    <div id="divSum" class="divsum hidden" aria-label="持仓与股息汇总"></div>
+
+    <div class="search hidden" id="fundSearchWrap">
+      <input id="fundSearchInput" type="text" autocomplete="off" spellcheck="false"
+             placeholder="输入基金代码 / 名称 / 拼音，回车添加；可粘贴多个代码">
+      <button id="fundAddBtn" class="btn add" type="button">添加</button>
+      <ul id="fundSuggest" class="suggest hidden"></ul>
+    </div>
+
+    <div class="table-wrap" id="stockTableWrap">
+      <table id="stockTable">
+        <thead>
+          <tr>
+            <th class="th-name sortable" data-sort="name" title="按名称或代码排序">名称 / 代码<span class="ind"></span></th>
+            <th class="num sortable" data-col="price" data-sort="price" title="点击按现价排序">现价<span class="ind"></span></th>
+            <th class="num sortable" data-col="pct" data-sort="pct" title="点击按涨跌幅排序">涨跌幅<span class="ind"></span></th>
+            <th class="num sortable" data-col="yield" data-sort="yield" title="近 12 个月已实施现金分红（税前）合计 ÷ 现价；点击排序">TTM 股息率<span class="ind"></span></th>
+            <th class="num sortable" data-col="dps" data-sort="dps" title="近 12 个月已实施现金分红（税前）合计；点击排序">近12月每股派息<span class="ind"></span></th>
+            <th class="num sortable" data-col="ex" data-sort="ex" title="点击按最近除权日排序">最近除权日<span class="ind"></span></th>
+            <th class="num sortable" data-col="div" data-sort="div" title="上面一行是持仓市值（现价 × 股数），下面一行是按近 12 月每股派息 × 股数估算的年股息；点行尾 ✎ 填写股数与成本价；点击按年股息排序">持仓 / 年股息<span class="ind"></span></th>
+            <th class="th-del"></th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+      <div id="empty" class="empty hidden">
+        <p class="empty-title">还没有自选股</p>
+        <p class="empty-hint">搜索「贵州茅台」或输入 600519 回车添加</p>
+      </div>
+    </div>
+
+    <div class="table-wrap hidden" id="fundTableWrap">
+      <table id="fundTable">
+        <thead>
+          <tr>
+            <th class="th-name sortable" data-sort="name" title="按名称或代码排序">名称 / 代码<span class="ind"></span></th>
+            <th class="num sortable" data-sort="est" title="盘中估算净值：前十大重仓 × 个股实时涨跌，按股票仓位缩放；ETF 联接基金按跟踪 ETF 涨跌 × 基金仓位">估算净值<span class="ind"></span></th>
+            <th class="num sortable" data-sort="fundPct" title="今日预测涨跌：按前十大重仓 × 个股实时涨跌盘中估算；ETF 联接基金按跟踪 ETF 实时涨跌；QDII 按美股最近收盘涨跌与汇率估算；纯债、港股/日股等拿不到行情的基金无盘中估值，灰色显示最近公布净值的日涨跌">预测涨跌<span class="ind"></span></th>
+            <th class="num sortable" data-sort="yest" title="昨日预测核对：上面一行是交易时段记录的最后一次盘中预测涨跌，下面一行是基金公司公布的该日实际净值涨跌；✓ 方向一致、✗ 方向相反">昨日预测<span class="ind"></span></th>
+            <th class="num sortable" data-sort="mkt" title="上市基金（LOF / ETF）的场内实时涨跌，与预测涨跌交叉验证；差价体现折溢价，非上市基金显示 —">场内价涨跌<span class="ind"></span></th>
+            <th class="num sortable" data-sort="nav" title="基金公司最近公布的单位净值">最新净值<span class="ind"></span></th>
+            <th class="num sortable" data-sort="day" title="按持有份额计算的当日估算收益；无盘中估值的基金按最近公布净值的日涨跌计算">当日收益<span class="ind"></span></th>
+            <th class="num sortable" data-sort="hold" title="按成本价和持有份额计算的累计收益">持有收益<span class="ind"></span></th>
+            <th class="th-del"></th>
+          </tr>
+        </thead>
+        <tbody id="fundTbody"></tbody>
+      </table>
+      <div id="fundEmpty" class="empty hidden">
+        <p class="empty-title">还没有自选基金</p>
+        <p class="empty-hint">搜索基金名称或输入 6 位代码；点击行查看估值走势，行尾 ✎ 设置份额与成本价</p>
+      </div>
+    </div>
+
+    <footer class="foot" id="stockFoot">
+      <span class="note">股息率为税前口径：近 12 个月已实施现金分红（不含送转）÷ 现价；红利税按持股期限另计。行尾 ✎ 填写持仓股数与成本价后，列表上方按当前分组汇总市值、年预期股息（Σ 每股派息 × 股数）、平均股息率与浮动盈亏。行情来自腾讯，分红明细来自东方财富。点击个股查看当日分时走势。</span>
+    </footer>
+
+    <footer class="foot hidden" id="fundFoot">
+      <span class="note">净值与持仓来自东方财富季报，今日预测涨跌 = 前十大重仓 × 个股实时涨跌（腾讯行情）并按股票仓位缩放；ETF 联接基金没有个股持仓，改按跟踪 ETF 的实时涨跌 × 基金仓位推算。上市基金（LOF / ETF）另显示自身场内价涨跌，可与预测涨跌交叉验证，差价体现折溢价。QDII 按美股最近一个交易日的收盘涨跌和美元兑人民币汇率估算，与 A 股不同步。仅供盘中参考，货币基金只显示最新净值；纯债、投资港股/日股等拿不到行情的基金没有盘中估值，预测涨跌改为灰色显示最近公布净值的日涨跌。昨日预测列把最新公布净值那天的盘中预测与实际涨跌放在一起核对（✓ 方向一致、✗ 相反），只保存在本机。点击基金行查看估值分时走势，行尾 ✎ 设置份额、成本价与分组。</span>
+      <div class="acc hidden" id="fundAccNote"></div>
+    </footer>
+  </div>
+
+  <section id="detail" class="detail hidden" aria-label="个股分时详情">
+    <header class="d-bar">
+      <button id="detailBack" class="btn back" type="button" title="返回自选列表（Esc）">‹ 返回</button>
+      <div class="d-title">
+        <span id="dName" class="d-name"></span>
+        <span id="dCode" class="cd"></span>
+      </div>
+      <button id="dGroupBtn" class="btn mini" type="button" title="设置所属股票分组（可多选）">分组</button>
+      <button id="dEditBtn" class="btn mini" type="button" title="设置持仓股数与成本价">持仓</button>
+      <button id="dPrevBtn" class="btn mini nav" type="button" title="切换到上一个自选股（按当前列表顺序，循环）">‹ 上一个</button>
+      <button id="dNextBtn" class="btn mini nav" type="button" title="切换到下一个自选股（按当前列表顺序，循环）">下一个 ›</button>
+      <div class="d-quote">
+        <span id="dPrice" class="d-price">—</span>
+        <span id="dPct" class="pct flat"></span>
+      </div>
+    </header>
+    <div class="d-tabs" id="dTabs" role="tablist">
+      <button class="tab active" type="button" data-mode="minute">分时</button>
+      <button class="tab" type="button" data-mode="d5">5日</button>
+      <button class="tab" type="button" data-mode="d10">10日</button>
+      <button class="tab" type="button" data-mode="day">日K</button>
+      <button class="tab" type="button" data-mode="week">周K</button>
+      <button class="tab" type="button" data-mode="month">月K</button>
+      <button class="tab" type="button" data-mode="boll">BOLL</button>
+    </div>
+    <div class="d-range hidden" id="dRange">
+      <span class="boll-pick hidden" id="dBollPick">
+        <button class="rng" type="button" data-period="day">日</button>
+        <button class="rng" type="button" data-period="week">周</button>
+        <button class="rng" type="button" data-period="month">月</button>
+        <button class="rng" type="button" data-period="m5">5分</button>
+        <button class="rng" type="button" data-period="m15">15分</button>
+        <button class="rng" type="button" data-period="m30">30分</button>
+      </span>
+      <button class="rng" type="button" data-range="1">1月</button>
+      <button class="rng" type="button" data-range="3">3月</button>
+      <button class="rng" type="button" data-range="6">6月</button>
+      <button class="rng" type="button" data-range="12">1年</button>
+      <button class="rng" type="button" data-range="36">3年</button>
+      <button class="rng" type="button" data-range="0">全部</button>
+    </div>
+    <div class="d-chart">
+      <canvas id="minuteChart"></canvas>
+    </div>
+    <div class="d-stats" id="dStats"></div>
+    <div class="d-div" id="dDiv"></div>
+    <footer class="d-foot" id="dFoot">加载分时…</footer>
+  </section>
+
+  <section id="fundDetail" class="detail hidden" aria-label="基金估值详情">
+    <header class="d-bar">
+      <button id="fundDetailBack" class="btn back" type="button" title="返回基金列表（Esc）">‹ 返回</button>
+      <div class="d-title">
+        <span id="fdName" class="d-name"></span>
+        <span id="fdCode" class="cd"></span>
+      </div>
+      <button id="fdGroupBtn" class="btn mini" type="button" title="设置所属基金分组（可多选）">分组</button>
+      <button id="fdEditBtn" class="btn mini" type="button" title="设置持有份额、成本价与每日定投">持仓</button>
+      <button id="fdDcaBtn" class="btn mini" type="button" title="查看定投批次与可卖份额">定投</button>
+      <div class="d-quote">
+        <span id="fdNav" class="d-price">—</span>
+        <span id="fdPct" class="pct flat"></span>
+      </div>
+    </header>
+    <div class="d-tabs" id="fdTabs" role="tablist">
+      <button class="tab active" type="button" data-mode="intraday">分时估值</button>
+      <button class="tab" type="button" data-mode="nav">历史净值</button>
+      <button class="tab" type="button" data-mode="return">累计收益</button>
+      <button class="tab" type="button" data-mode="pred">预测核对</button>
+    </div>
+    <div class="d-range hidden" id="fdRange">
+      <button class="rng" type="button" data-range="1">1月</button>
+      <button class="rng" type="button" data-range="3">3月</button>
+      <button class="rng" type="button" data-range="6">6月</button>
+      <button class="rng" type="button" data-range="12">1年</button>
+      <button class="rng" type="button" data-range="36">3年</button>
+      <button class="rng" type="button" data-range="0">全部</button>
+    </div>
+    <div class="d-chart">
+      <canvas id="fundTrendChart"></canvas>
+    </div>
+    <div id="fdPred" class="fd-pred hidden"></div>
+    <div class="d-stats" id="fdStats"></div>
+    <div class="fd-dca hidden" id="fdDca"></div>
+    <div class="d-div" id="fdNote"></div>
+    <div class="fd-holdings" id="fdHoldings"></div>
+    <footer class="d-foot" id="fdFoot">加载成分行情…</footer>
+  </section>
+
+  <section id="settingsPanel" class="detail sheet hidden" aria-label="设置">
+    <header class="d-bar">
+      <button id="settingsBack" class="btn back" type="button" title="返回（Esc）">‹ 返回</button>
+      <div class="d-title"><span class="d-name">设置</span></div>
+    </header>
+    <div class="set-body">
+      <section class="set-sec" id="syncSec">
+        <h2>账号与跨设备同步</h2>
+        <div id="syncStatus" class="sync-status">检查同步状态…</div>
+        <p class="set-hint">无需单独注册：登录 Chrome 浏览器并在「设置 → 同步」中勾选「扩展程序」，自选股、自选基金、分组和展示设置就会自动同步到登录同一账号的其他设备。分红明细缓存只留在本机。</p>
+        <div class="set-actions">
+          <button id="syncNowBtn" class="btn" type="button">立即同步</button>
+          <button id="exportBtn" class="btn" type="button">导出 JSON</button>
+          <button id="importBtn" class="btn" type="button">导入 JSON</button>
+          <input id="importFile" type="file" accept="application/json,.json" hidden>
+        </div>
+      </section>
+      <section class="set-sec">
+        <h2>列表展示</h2>
+        <div class="chk-grid">
+          <label class="chk"><input type="checkbox" data-col="price">现价</label>
+          <label class="chk"><input type="checkbox" data-col="pct">涨跌幅</label>
+          <label class="chk"><input type="checkbox" data-col="yield">TTM 股息率</label>
+          <label class="chk"><input type="checkbox" data-col="dps">近12月每股派息</label>
+          <label class="chk"><input type="checkbox" data-col="ex">最近除权日</label>
+          <label class="chk"><input type="checkbox" data-col="div">持仓 / 年股息</label>
+        </div>
+        <p class="set-hint">名称 / 代码和删除按钮始终显示；被隐藏的列仍参与排序计算。</p>
+      </section>
+      <section class="set-sec">
+        <h2>BOLL 技术指标</h2>
+        <div class="chk-grid">
+          <label class="chk"><input type="checkbox" data-ind="macd">MACD</label>
+          <label class="chk"><input type="checkbox" data-ind="kdj">KDJ</label>
+          <label class="chk"><input type="checkbox" data-ind="rsi">RSI</label>
+        </div>
+        <p class="set-hint">勾选的指标按 MACD、KDJ、RSI 顺序画在 BOLL 主图下方，日 / 周 / 月线都适用；指标由前复权日线计算，悬停时显示对应日期的数值。</p>
+      </section>
+    </div>
+  </section>
+
+  <div id="stockEdit" class="confirm hidden" role="dialog" aria-modal="true">
+    <div class="confirm-box">
+      <p class="confirm-text" id="stockEditTitle">持仓设置</p>
+      <label class="edit-row"><span>持仓股数</span>
+        <input id="stockEditShares" type="number" min="0" step="100" inputmode="decimal" placeholder="例如 300"></label>
+      <label class="edit-row"><span>成本价</span>
+        <input id="stockEditCost" type="number" min="0" step="0.01" inputmode="decimal" placeholder="每股成本，例如 6.30"></label>
+      <p class="set-hint">股数、成本价留空表示未填写；年股息 = 近 12 月每股派息 × 股数（税前），两者都填才计算浮动盈亏。</p>
+      <div class="confirm-actions">
+        <button id="stockEditCancel" class="btn" type="button">取消</button>
+        <button id="stockEditOk" class="btn" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="fundEdit" class="confirm hidden" role="dialog" aria-modal="true">
+    <div class="confirm-box edit-box">
+      <p class="confirm-text" id="fundEditTitle">持仓与定投设置</p>
+      <label class="edit-row"><span>持有份额</span>
+        <input id="fundEditShares" type="number" min="0" step="0.01" inputmode="decimal" placeholder="例如 1000"></label>
+      <label class="edit-row"><span>成本价</span>
+        <input id="fundEditCost" type="number" min="0" step="0.0001" inputmode="decimal" placeholder="单位净值，例如 1.2345"></label>
+      <div class="dca-edit">
+        <label class="chk"><input id="fundEditDcaOn" type="checkbox"> 每日定投（每个交易日自动记一笔）</label>
+        <label class="edit-row"><span>每日金额</span>
+          <input id="fundEditDcaAmount" type="number" min="0" step="100" inputmode="decimal" placeholder="1000"></label>
+        <label class="edit-row goal-row"><span><input id="fundEditModeLot" type="checkbox" checked> 单笔目标收益率（%）</span>
+          <input id="fundEditDcaTarget" type="number" min="0" step="0.1" inputmode="decimal" placeholder="1"></label>
+        <label class="edit-row goal-row"><span><input id="fundEditModeAvg" type="checkbox"> 均价目标收益率（%）</span>
+          <input id="fundEditAvgTarget" type="number" min="0" step="0.1" inputmode="decimal" placeholder="1"></label>
+        <label class="edit-row"><span>开始日期</span>
+          <input id="fundEditDcaStart" type="date"></label>
+        <label class="chk"><input id="fundEditDcaNotify" type="checkbox"> 达到目标时发系统通知</label>
+        <p class="set-hint">按交易日用当天净值生成批次；两种目标二选一：单笔目标按每笔自身收益触发卖出，均价目标按未卖批次整体均价触发（达标时全部未锁定批次一起卖）。默认有底仓，不按 7 天锁定；实际赎回按 FIFO 先卖最早份额。</p>
+      </div>
+      <div class="edit-row groups-row"><span>分组</span>
+        <div id="fundEditGroups" class="gchk-list"></div></div>
+      <p class="set-hint">份额、成本价留空表示未填写，两者都填才会计算持有收益；基金分组可多选，都不选则只在「全部」显示（股票与基金分组各自独立）。</p>
+      <div class="confirm-actions">
+        <button id="fundEditCancel" class="btn" type="button">取消</button>
+        <button id="fundEditOk" class="btn" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="dcaPanel" class="confirm hidden" role="dialog" aria-modal="true">
+    <div class="confirm-box dca-box">
+      <p class="confirm-text" id="dcaPanelTitle">定投批次</p>
+      <p class="set-hint" id="dcaPanelHint"></p>
+      <div id="dcaPanelList" class="dca-list"></div>
+      <div class="confirm-actions">
+        <button id="dcaBacktestBtn" class="btn" type="button">回测近一年</button>
+        <button id="dcaMarkAllBtn" class="btn" type="button">可卖批次全部标记已卖</button>
+        <button id="dcaPanelClose" class="btn" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="dcaBacktest" class="confirm hidden" role="dialog" aria-modal="true">
+    <div class="confirm-box dca-box">
+      <p class="confirm-text" id="dcaBacktestTitle">定投回测</p>
+      <p class="set-hint" id="dcaBacktestHint"></p>
+      <div id="dcaBacktestBody" class="bt-body"></div>
+      <div class="confirm-actions">
+        <button id="dcaBacktestClose" class="btn" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="groupPanel" class="confirm hidden" role="dialog" aria-modal="true">
+    <div class="confirm-box">
+      <p class="confirm-text" id="groupPanelTitle">分组</p>
+      <div id="groupPanelList" class="gchk-list"></div>
+      <p class="set-hint">分组与视图对应（股票用股票分组、基金用基金分组），可多选；都不选则只在「全部」显示。</p>
+      <div class="confirm-actions">
+        <button id="groupPanelCancel" class="btn" type="button">取消</button>
+        <button id="groupPanelOk" class="btn" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="confirm" class="confirm hidden" role="dialog" aria-modal="true">
+    <div class="confirm-box">
+      <p id="confirmText" class="confirm-text"></p>
+      <div class="confirm-actions">
+        <button id="confirmCancel" class="btn" type="button">取消</button>
+        <button id="confirmOk" class="btn danger" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

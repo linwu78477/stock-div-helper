@@ -1,0 +1,9 @@
+{
+  "name": "stock-div-helper",
+  "version": "2.4.18",
+  "private": true,
+  "description": "自选行情助手（股息 / 基金）Chrome 扩展",
+  "scripts": {
+    "sync:www": "node scripts/sync-www.mjs"
+  }
+}

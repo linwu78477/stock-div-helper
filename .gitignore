@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+
+# Node
+node_modules/
+
+# 构建产物与安装包
+dist/
+*.apk
+*.zip
+
+# 导出的数据表
+*.xlsx
+
+# Android 构建缓存
+app/android/.gradle/
+app/android/build/
+app/android/app/build/
+app/android/capacitor-cordova-android-plugins/build/
+
+# Android 本机配置与签名（含密钥，禁止入库）
+app/android/local.properties
+app/android/keystore.properties
+*.jks
+*.keystore
