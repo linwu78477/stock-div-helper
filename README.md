@@ -11,6 +11,22 @@
 - **通用**：股票与基金各一套分组、列显隐、列排序、`chrome.storage.sync` 多设备同步
 - **刷新**：工作日 09:15–15:35 交易时段自动刷新，休市后停止
 
+## 界面预览
+
+自选股行情与股息：
+
+![自选股列表](docs/screenshots/stock-list.png)
+
+自选基金与定投批次：
+
+![自选基金列表](docs/screenshots/fund-list.png)
+
+![定投批次](docs/screenshots/dca-panel.png)
+
+个股详情（BOLL + MACD / KDJ / RSI 副图）：
+
+![个股详情](docs/screenshots/stock-detail.png)
+
 ## 安装（Chrome / Edge）
 
 1. 下载仓库 ZIP 并完整解压
