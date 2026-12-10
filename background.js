@@ -1,4 +1,12 @@
-import { fetchFundInfo, fetchFundHistory, fetchQuotes, fetchHkQuotes, fetchUsQuotes, fetchUsdCnyPct } from './js/api.js';
+import {
+  fetchFundInfo,
+  fetchFundHistory,
+  fetchQuotes,
+  fetchHkQuotes,
+  fetchUsQuotes,
+  fetchUsdCnyPct,
+  fetchSymbolQuotes
+} from './js/api.js';
 import { estimateFund } from './js/fund-est.js';
 import {
   normalizeDca,
@@ -97,31 +105,37 @@ async function buildFundEstimates(funds, infos) {
     return info && !info.gsz && Number(info.nav) > 0;
   });
   if (!need.length) return {};
-  const keys = need.map(f => `fundpos6:${f.code}`);
+  const keys = need.map(f => `fundpos7:${f.code}`);
   const stored = await chrome.storage.local.get(keys);
   const positions = new Map();
   for (const f of need) {
-    const pos = stored[`fundpos6:${f.code}`];
+    const pos = stored[`fundpos7:${f.code}`];
     if (pos && Array.isArray(pos.holdings) && pos.holdings.length) positions.set(f.code, pos);
   }
   if (!positions.size) return {};
   const stockCodes = new Set();
   const hkCodes = new Set();
   const usCodes = new Set();
+  const tailSyms = new Set();
   for (const pos of positions.values()) {
     for (const h of pos.holdings) {
       if (h.market === 'us') usCodes.add(h.code);
       else if (h.market === 'hk') hkCodes.add(h.code);
       else stockCodes.add(h.code);
     }
+    if (pos.tail && pos.tail.sym) tailSyms.add(pos.tail.sym);
   }
-  const [stockQuotes, hkQuotes, usQuotes, fx] = await Promise.all([
+  const [stockQuotes, hkQuotes, usQuotes, fx, idxQuotes] = await Promise.all([
     stockCodes.size ? fetchQuotes([...stockCodes]).catch(() => ({})) : {},
     hkCodes.size ? fetchHkQuotes([...hkCodes]).catch(() => ({})) : {},
     usCodes.size ? fetchUsQuotes([...usCodes]).catch(() => ({})) : {},
-    usCodes.size ? fetchUsdCnyPct().catch(() => null) : null
+    usCodes.size ? fetchUsdCnyPct().catch(() => null) : null,
+    tailSyms.size ? fetchSymbolQuotes([...tailSyms]).catch(() => ({})) : {}
   ]);
   const quotes = { ...stockQuotes, ...hkQuotes, ...usQuotes };
+  for (const sym of tailSyms) {
+    if (idxQuotes[sym]) quotes[`@${sym}`] = idxQuotes[sym];
+  }
   const out = {};
   for (const f of need) {
     const est = estimateFund(positions.get(f.code), quotes, f, fx);

@@ -8,9 +8,35 @@ export function estimateScale(pos, etf, totalWeight) {
   return ratio ? Math.min(ratio / totalWeight, 3) : 1;
 }
 
+function linkScale(pos) {
+  return pos.linkRatio && pos.linkRatio > 0 ? Math.min(pos.linkRatio, 110) / 100 : 1;
+}
+
+// 尾部回归口径：前十大按实时涨跌，前十大之外（债券/现金/其他持仓）用基准指数的 β 补足。
+// 基准与 β 由 fund-tail.js 用历史净值校准，验证不过的基金不会带 tail 字段，自动回退旧口径。
+export function tailEstimate(pos, quotes, etf) {
+  if (etf || !pos.tail || !(pos.tail.beta > 0) || !pos.tail.sym) return null;
+  if (!Array.isArray(pos.holdings) || !pos.holdings.length) return null;
+  if (pos.holdings.some(h => h.market === 'us')) return null;
+  const idx = quotes['@' + pos.tail.sym];
+  if (!idx || typeof idx.pct !== 'number' || !Number.isFinite(idx.pct)) return null;
+  let weighted = 0;
+  let totalWeight = 0;
+  for (const h of pos.holdings) {
+    totalWeight += h.weight;
+    const q = quotes[h.code];
+    if (!q || q.pct === null || q.pct === undefined) continue;
+    weighted += h.weight * q.pct;
+  }
+  if (!totalWeight) return null;
+  return (weighted / 100) * linkScale(pos) + pos.tail.beta * idx.pct;
+}
+
 export function estimateFund(pos, quotes, fund, usdCnyPct) {
   if (!pos || !pos.holdings.length) return null;
   const etf = pos.holdings.some(h => h.etf);
+  const tail = tailEstimate(pos, quotes, etf);
+  if (tail !== null) return tail;
   const hasUs = pos.holdings.some(h => h.market === 'us');
   let weighted = 0;
   let totalWeight = 0;

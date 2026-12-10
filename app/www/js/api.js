@@ -254,6 +254,44 @@ export async function fetchUsdCnyPct() {
   return Math.round((price / prev - 1) * 10000) / 100;
 }
 
+// 指数 / ETF 等腾讯显式代码的实时涨跌，按原始代码返回，避免与 6 位个股代码混用
+export async function fetchSymbolQuotes(symbols) {
+  const map = {};
+  const texts = await Promise.all(
+    chunk(symbols, 60).map(part => fetchGbk(QUOTE_HOST + part.join(',')))
+  );
+  for (const text of texts) {
+    const re = /v_([A-Za-z0-9_]+)="([^"]*)"/g;
+    let match;
+    while ((match = re.exec(text))) {
+      const parts = match[2].split('~');
+      if (parts.length < 33) continue;
+      const price = parseFloat(parts[3]);
+      const pct = parseFloat(parts[32]);
+      map[match[1]] = {
+        pct: Number.isFinite(price) && price > 0 && Number.isFinite(pct) ? pct : null,
+        time: (parts[30] || '').trim()
+      };
+    }
+  }
+  return map;
+}
+
+// 个股 / 指数 / ETF 近 N 个交易日的日涨跌幅（%），供估值尾部仓位回归
+export async function fetchKlinePct(sym, days = 120) {
+  const json = await getJsonAny(`${KLINE_PATH}${sym},day,,,${days}`);
+  const node = json && json.data && json.data[sym];
+  const rows = (node && node.day) || [];
+  const closes = rows
+    .map(r => ({ d: String(r[0]), c: parseFloat(r[2]) }))
+    .filter(x => Number.isFinite(x.c) && x.c > 0);
+  const out = {};
+  for (let i = 1; i < closes.length; i++) {
+    out[closes[i].d] = (closes[i].c / closes[i - 1].c - 1) * 100;
+  }
+  return out;
+}
+
 function minuteIndex(t) {
   if (!/^\d{4}$/.test(t)) return null;
   const mins = Number(t.slice(0, 2)) * 60 + Number(t.slice(2));
@@ -271,10 +309,10 @@ function hkMinuteIndex(t) {
   return null;
 }
 
-export async function fetchMinute(code) {
-  // 港股用 hk + 5 位代码（如 hk01801），沪深走 tencentSymbol
-  const hk = /^\d{5}$/.test(code);
-  const sym = hk ? `hk${code}` : tencentSymbol(code);
+export async function fetchMinute(code, symOverride = null) {
+  // 港股用 hk + 5 位代码（如 hk01801），沪深走 tencentSymbol；指数等可直接传腾讯代码
+  const hk = symOverride ? /^hk/.test(symOverride) : /^\d{5}$/.test(code);
+  const sym = symOverride || (hk ? `hk${code}` : tencentSymbol(code));
   const json = await getJsonAny(MINUTE_PATH + sym);
   const node = json && json.data && json.data[sym];
   const raw = node && node.data && node.data.data;

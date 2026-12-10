@@ -3,6 +3,7 @@ import {
   fetchHkQuotes,
   fetchUsQuotes,
   fetchUsdCnyPct,
+  fetchSymbolQuotes,
   fetchDividends,
   fetchMinute,
   fetchMultiMinute,
@@ -32,6 +33,7 @@ import {
 } from './js/chart.js';
 import { store, syncStatus } from './js/store.js';
 import { estimateFund, estimateScale } from './js/fund-est.js';
+import { calibrateTail } from './js/fund-tail.js';
 import {
   normalizeDca,
   sellableLots,
@@ -105,6 +107,8 @@ const state = {
   fundInfo: {},
   fundEst: {},
   fundMkt: {},
+  fundQuotes: null,
+  fundQuotesAt: 0,
   fundPreds: {},
   dcaLots: {},
   dcaCode: null,
@@ -1171,7 +1175,7 @@ async function loadFundPositions(codes, out) {
   const pending = [];
   await Promise.all(
     codes.map(async code => {
-      const cached = await store.get(`fundpos6:${code}`, null);
+      const cached = await store.get(`fundpos7:${code}`, null);
       if (cached && cached.at && Date.now() - cached.at < FUND_POS_TTL && Array.isArray(cached.holdings)) {
         out.set(code, cached);
       } else {
@@ -1226,14 +1230,100 @@ async function loadFundPositions(codes, out) {
             // 跟踪 ETF 的持仓取不到时继续用场内价口径
           }
         }
+        // 重仓没变时沿用上次的尾部校准结果，避免详情页刷新持仓时把 tail 丢掉
+        if (
+          cached &&
+          cached.tail &&
+          cached.tailAt &&
+          JSON.stringify(cached.holdings) === JSON.stringify(pos.holdings)
+        ) {
+          pos.tail = cached.tail;
+          pos.tailAt = cached.tailAt;
+        }
         out.set(code, pos);
-        await store.set(`fundpos6:${code}`, pos);
+        await store.set(`fundpos7:${code}`, pos);
       } catch {
         if (cached && Array.isArray(cached.holdings)) out.set(code, cached);
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker));
+}
+
+const TAIL_TTL = 20 * 3600 * 1000;
+const QUOTE_FRESH = 5 * 60 * 1000;
+let tailBusy = false;
+
+// 前十大之外的仓位用基准指数回归代理；校准放到首屏之后做，避免拖慢估值展示
+async function calibrateTails(funds, positions) {
+  if (tailBusy) return;
+  const pending = funds.filter(fund => {
+    const pos = positions.get(fund.code);
+    if (!pos || !Array.isArray(pos.holdings) || !pos.holdings.length) return false;
+    if (pos.holdings.some(h => h.etf)) return false;
+    // 校准成功或失败都记一次时间，避免验证不过的基金每分钟重算
+    return !(pos.tailAt && Date.now() - pos.tailAt < TAIL_TTL);
+  });
+  if (!pending.length) return;
+  tailBusy = true;
+  let changed = false;
+  try {
+    await Promise.all(
+      pending.map(async fund => {
+        const pos = positions.get(fund.code);
+        let tail = null;
+        try {
+          tail = await calibrateTail(fund.code, pos);
+        } catch {
+          // 取数失败保持原口径
+        }
+        const had = !!pos.tail;
+        pos.tailAt = Date.now();
+        if (tail) {
+          if (!had || pos.tail.sym !== tail.sym || pos.tail.beta !== tail.beta) changed = true;
+          pos.tail = tail;
+        } else if (had) {
+          delete pos.tail;
+          changed = true;
+        }
+        await store.set(`fundpos7:${fund.code}`, pos).catch(() => {});
+      })
+    );
+  } finally {
+    tailBusy = false;
+  }
+  if (changed) await applyTailEstimates(positions);
+}
+
+// 校准完成后取基准的实时行情，按新口径重算估值并刷新界面
+async function applyTailEstimates(positions) {
+  if (state.fundPos !== positions) return;
+  if (Date.now() - (state.fundQuotesAt || 0) > QUOTE_FRESH) return;
+  const syms = [...new Set([...positions.values()].filter(p => p && p.tail).map(p => p.tail.sym))];
+  if (!syms.length) return;
+  const idxQuotes = await fetchSymbolQuotes(syms).catch(() => ({}));
+  const quotes = { ...(state.fundQuotes || {}) };
+  for (const sym of syms) {
+    if (idxQuotes[sym]) quotes[`@${sym}`] = idxQuotes[sym];
+  }
+  let changed = false;
+  for (const fund of state.funds) {
+    const pos = positions.get(fund.code);
+    if (!pos) continue;
+    state.fundEst[fund.code] = estimateFund(pos, quotes, fund, state.usdCnyPct);
+    changed = true;
+  }
+  if (!changed) return;
+  state.fundQuotes = quotes;
+  state.fundQuotesAt = Date.now();
+  recordFundPredictions();
+  renderFunds();
+  if (state.fundDetail) {
+    renderFundDetailHead();
+    renderFundDetailStats();
+    renderFundDetailNote();
+  }
+  if (state.dcaCode) renderDcaPanel();
 }
 
 async function refreshFunds(force = false) {
@@ -1318,6 +1408,8 @@ async function refreshFunds(force = false) {
       }
     }
 
+    state.fundQuotes = quotes;
+    state.fundQuotesAt = Date.now();
     const est = {};
     for (const fund of needEstimate) {
       est[fund.code] = estimateFund(positions.get(fund.code), quotes, fund, state.usdCnyPct);
@@ -1330,6 +1422,7 @@ async function refreshFunds(force = false) {
     state.fundLastAt = Date.now();
     verifyFundPredictions();
     recordFundPredictions();
+    calibrateTails(needEstimate, positions).catch(() => {});
 
     const renamed = state.funds.map(f => {
       const info = infos[f.code];
@@ -2584,9 +2677,12 @@ function renderFundDetailNote() {
     return;
   }
   const etf = pos.holdings.find(h => h.etf);
+  const tailNote = pos.tail
+    ? `，其余仓位按「${pos.tail.name}」近 50 日回归代理（β ${pos.tail.beta.toFixed(2)}）`
+    : '';
   if (pos.linkRatio) {
     const weight = pos.holdings.reduce((s, h) => s + h.weight, 0);
-    els.fdNote.textContent = `该基金为 ETF 联接，按跟踪标的「${pos.etfName || ''} ${pos.etfCode}」季报重仓 ${pos.holdings.length} 只（合计权重 ${weight.toFixed(2)}%）× 个股实时涨跌推算，按 ETF 股票仓位 ${pos.stockRatio != null ? `${pos.stockRatio}%` : '未知'}、联接仓位 ${pos.linkRatio}% 缩放；实际净值以基金公司公布为准。`;
+    els.fdNote.textContent = `该基金为 ETF 联接，按跟踪标的「${pos.etfName || ''} ${pos.etfCode}」季报重仓 ${pos.holdings.length} 只（合计权重 ${weight.toFixed(2)}%）× 个股实时涨跌推算，按 ETF 股票仓位 ${pos.stockRatio != null ? `${pos.stockRatio}%` : '未知'}、联接仓位 ${pos.linkRatio}% 缩放${tailNote}；实际净值以基金公司公布为准。`;
     return;
   }
   if (etf) {
@@ -2596,9 +2692,13 @@ function renderFundDetailNote() {
   }
   const weight = pos.holdings.reduce((s, h) => s + h.weight, 0);
   const ratio = pos.stockRatio != null ? `，按股票仓位 ${pos.stockRatio}% 缩放` : '';
-  els.fdNote.textContent = `按最新季报前十大重仓 ${pos.holdings.length} 只（合计权重 ${weight.toFixed(
-    2
-  )}%）× 个股实时涨跌推算${ratio}；实际净值以基金公司公布为准。`;
+  els.fdNote.textContent = pos.tail
+    ? `按最新季报前十大重仓 ${pos.holdings.length} 只（合计权重 ${weight.toFixed(
+        2
+      )}%）× 个股实时涨跌推算${tailNote}；实际净值以基金公司公布为准。`
+    : `按最新季报前十大重仓 ${pos.holdings.length} 只（合计权重 ${weight.toFixed(
+        2
+      )}%）× 个股实时涨跌推算${ratio}；实际净值以基金公司公布为准。`;
 }
 
 function renderFundDetailHoldings() {
@@ -2671,6 +2771,9 @@ function buildFundSeries(pos, minutes) {
   const totalWeight = pos.holdings.reduce((s, h) => s + h.weight, 0);
   if (!totalWeight) return null;
   const scale = estimateScale(pos, etf, totalWeight);
+  // 尾部回归口径：前十大用实时涨跌，其余仓位用基准指数走势补足
+  const tail = !etf && pos.tail && pos.tail.beta > 0 && pos.tail.sym ? pos.tail : null;
+  const tailMin = tail ? minutes.get(`@${tail.sym}`) : null;
   // 含港股时按真实时钟对轴（09:30=0，15:00=330）：港股午休 12:00–13:00 与 A 股 11:30–13:00
   // 不同，直接套用各自的压缩 idx 会在 13:00 之后错位
   const hasHk = pos.holdings.some(h => h.market === 'hk');
@@ -2703,9 +2806,21 @@ function buildFundSeries(pos, minutes) {
     if (byIdx.size) curves.push({ w: h.weight, byIdx });
   }
   if (!curves.length) return null;
+  let tailByIdx = null;
+  if (tail && tailMin && tailMin.prevClose) {
+    tailByIdx = new Map();
+    for (const p of tailMin.points) {
+      const idx = hasHk ? clockIdx(p.t) : p.idx;
+      if (idx === null) continue;
+      tailByIdx.set(idx, (p.price / tailMin.prevClose - 1) * 100);
+    }
+    if (!tailByIdx.size) tailByIdx = null;
+  }
   let maxIdx = 0;
   for (const c of curves) for (const idx of c.byIdx.keys()) if (idx > maxIdx) maxIdx = idx;
+  if (tailByIdx) for (const idx of tailByIdx.keys()) if (idx > maxIdx) maxIdx = idx;
   const lastVals = new Map();
+  let lastTail = null;
   const points = [];
   for (let idx = 0; idx <= maxIdx; idx++) {
     let sum = 0;
@@ -2718,10 +2833,18 @@ function buildFundSeries(pos, minutes) {
       if (lastVals.has(i)) sum += c.w * lastVals.get(i);
     });
     if (!any) continue;
-    points.push({ idx, pct: (sum * scale * link) / 100 });
+    let pct;
+    if (tailByIdx) {
+      if (tailByIdx.has(idx)) lastTail = tailByIdx.get(idx);
+      if (lastTail === null) continue;
+      pct = (sum / 100) * link + tail.beta * lastTail;
+    } else {
+      pct = (sum * scale * link) / 100;
+    }
+    points.push({ idx, pct });
   }
   return points.length
-    ? { points, scale, ratio, totalWeight, covered: curves.length, etf, total }
+    ? { points, scale, ratio, totalWeight, covered: curves.length, etf, total, tail: tailByIdx ? { name: tail.name, beta: tail.beta } : null }
     : null;
 }
 
@@ -2774,6 +2897,13 @@ async function loadFundTrend(code, force = false) {
     };
     await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
     if (state.fundDetail !== d || d.seq !== seq) return;
+    if (pos.tail && pos.tail.sym) {
+      try {
+        minutes.set(`@${pos.tail.sym}`, await fetchMinute(pos.tail.sym, pos.tail.sym));
+      } catch {
+        // 基准分时取不到时退回按仓位缩放
+      }
+    }
     const series = buildFundSeries(pos, minutes);
     let dataDate = '';
     for (const [, m] of minutes) {
@@ -2797,7 +2927,11 @@ async function loadFundTrend(code, force = false) {
       ? series.etf
         ? `${day}分时 · 按跟踪 ETF 实时涨跌推算 · 随列表自动刷新`
         : `${day}分时 · ${series.covered} 只重仓股参与推算${
-            series.scale !== 1 ? ` · 缩放 ${series.scale.toFixed(2)}` : ''
+            series.tail
+              ? ` · 其余仓位按${series.tail.name}代理`
+              : series.scale !== 1
+                ? ` · 缩放 ${series.scale.toFixed(2)}`
+                : ''
           } · 随列表自动刷新`
       : `重仓股均无当日分时数据，无法推算走势`;
     updateFundFoot();
@@ -2823,7 +2957,11 @@ function applyFundTrend(d, cached) {
     ? cached.series.etf
       ? `${day}分时 · 按跟踪 ETF 实时涨跌推算 · 随列表自动刷新`
       : `${day}分时 · ${cached.series.covered} 只重仓股参与推算${
-          cached.series.scale !== 1 ? ` · 缩放 ${cached.series.scale.toFixed(2)}` : ''
+          cached.series.tail
+            ? ` · 其余仓位按${cached.series.tail.name}代理`
+            : cached.series.scale !== 1
+              ? ` · 缩放 ${cached.series.scale.toFixed(2)}`
+              : ''
         } · 随列表自动刷新`
     : '该基金暂无可推算的重仓数据';
   updateFundFoot();
